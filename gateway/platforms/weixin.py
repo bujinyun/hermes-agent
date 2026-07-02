@@ -55,6 +55,14 @@ except ImportError:  # pragma: no cover - dependency gate
     modes = None  # type: ignore[assignment]
     CRYPTO_AVAILABLE = False
 
+try:
+    import pilk
+
+    PILK_AVAILABLE = True
+except ImportError:  # pragma: no cover - dependency gate
+    pilk = None  # type: ignore[assignment]
+    PILK_AVAILABLE = False
+
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.helpers import MessageDeduplicator
 from gateway.platforms.base import (
@@ -1588,7 +1596,7 @@ class WeixinAdapter(BasePlatformAdapter):
             voice_path = await self._download_voice(item)
             if voice_path:
                 media_paths.append(voice_path)
-                media_types.append("audio/silk")
+                media_types.append("audio/wav")
 
     async def _download_image(self, item: Dict[str, Any]) -> Optional[str]:
         media = _media_reference(item, "image_item")
@@ -1646,8 +1654,9 @@ class WeixinAdapter(BasePlatformAdapter):
     async def _download_voice(self, item: Dict[str, Any]) -> Optional[str]:
         voice_item = item.get("voice_item") or {}
         media = voice_item.get("media") or {}
-        if voice_item.get("text"):
-            return None
+        # NOTE: Always download voice audio so local STT can transcribe it.
+        # WeChat server transcription (voice_item.text) is preserved as
+        # supplementary caption text — local STT result is prepended ahead of it.
         try:
             data = await _download_and_decrypt_media(
                 self._poll_session,
@@ -1657,7 +1666,24 @@ class WeixinAdapter(BasePlatformAdapter):
                 full_url=media.get("full_url"),
                 timeout_seconds=60.0,
             )
-            return cache_audio_from_bytes(data, ".silk")
+            silk_path = cache_audio_from_bytes(data, ".silk")
+
+            # Convert silk to wav for local STT (faster-whisper can't decode silk)
+            global PILK_AVAILABLE, pilk
+            if not PILK_AVAILABLE:
+                try:
+                    import importlib as _il
+
+                    pilk = _il.import_module("pilk")
+                    PILK_AVAILABLE = True
+                except ImportError:
+                    pass
+
+            if PILK_AVAILABLE:
+                wav_path = silk_path.replace(".silk", ".wav")
+                pilk.silk_to_wav(silk_path, wav_path)  # type: ignore[union-attr]
+                return wav_path
+            return silk_path
         except Exception as exc:
             logger.warning("[%s] voice download failed: %s", self.name, exc)
             return None
