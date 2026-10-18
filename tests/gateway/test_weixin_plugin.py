@@ -832,9 +832,12 @@ class TestWeixinVoiceGatewayHandoff:
 
 
     @pytest.mark.asyncio
-    async def test_voice_event_body_is_not_tencent_text(self, tmp_path, monkeypatch):
-        """The VOICE event handed to the runner must NOT carry Tencent's STT
-        text as its body — the central pipeline's transcript replaces it.
+    async def test_voice_event_body_keeps_tencent_text_alongside_audio(self, tmp_path, monkeypatch):
+        """LOCAL CONTRACT (deliberately differs from upstream #27300): the VOICE
+        event carries Weixin's own STT text *and* the downloaded audio. The
+        runner's central STT pipeline prepends the local transcript ahead of
+        this body, so the agent sees both readings of the same voice message
+        (local STT for non-Chinese, Weixin's STT for Chinese).
         """
         adapter = _make_adapter()
         adapter._poll_session = Mock()
@@ -859,11 +862,15 @@ class TestWeixinVoiceGatewayHandoff:
 
         assert "event" in captured
         event = captured["event"]
-        # The text field must be empty (Tencent text dropped) so the runner
-        # has no pre-filled body and routes the audio to STT.
-        assert event.text != tencent_text, (
-            "VOICE event body leaked Tencent's STT text — runner would trust "
-            "the wrong transcript instead of re-transcribing (#27300)."
+        # Local contract: the body keeps Weixin's STT text so the runner's
+        # transcript and Weixin's reading are both present in the prompt.
+        assert event.text == tencent_text, (
+            "VOICE event body dropped Weixin's STT text — the dual-transcript "
+            "behavior (local STT + Weixin STT) depends on it."
+        )
+        assert event.media_urls, (
+            "VOICE event lost the downloaded audio — the local STT half of the "
+            "dual transcript would never run."
         )
 
 
