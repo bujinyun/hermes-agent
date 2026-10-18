@@ -544,19 +544,17 @@ def _extract_text(item_list: list[dict[str, Any]]) -> str:
             return text
     for item in item_list:
         if item.get("type") == ITEM_VOICE:
-            # Tencent's ``voice_item.text`` is their STT output and is wrong for non-Chinese audio.
-            # When raw audio exists return "" so gateway/run.py's central STT transcribes the download;
-            # otherwise use Weixin's transcript but mark its voice origin.
-            # #27300: Tencent Cloud's `voice_item.text` is their STT output, which is wrong for any
-            # non-Chinese audio (the original report was a Russian voice message that came back as English
-            # gibberish). Return empty so the central STT pipeline in ``gateway/run.py`` produces the body
-            # from the downloaded audio instead.
+            # Local patch (kept across upgrades): always surface Weixin's own STT
+            # (``voice_item.text``) even when raw audio is present. The central STT
+            # pipeline in gateway/run_inbound.py prepends the local transcript ahead
+            # of this text, so the agent gets both readings of the same voice message
+            # (local STT is better for non-Chinese; Weixin's is reliable for Chinese).
+            # Upstream #27300 drops this text whenever raw audio exists. No origin
+            # marker: the two transcripts read as plain text.
             voice_item = item.get("voice_item") or {}
-            # Use it, but preserve the voice origin so the agent can distinguish this from text the user
-            # typed (#65022).
             voice_text = str(voice_item.get("text") or "")
-            if not (voice_item.get("media") or {}) and voice_text:
-                return f"[Voice transcription provided by Weixin]\n{voice_text}"
+            if voice_text:
+                return f"{voice_text}"
     return ""
 
 
