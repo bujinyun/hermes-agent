@@ -66,6 +66,17 @@ class TestDecideImageInputMode:
         with patch("agent.image_routing._lookup_supports_vision", return_value=True):
             assert decide_image_input_mode("anthropic", "claude-sonnet-4", cfg) == "text"
 
+    def test_auto_prefer_native_when_capable_lets_capability_decide(self):
+        """LOCAL PATCH #local-aux-vision-gate: the opt-in flag inverts the named-backend rule —
+        a capable main model keeps native parts, a blind one still falls back to the aux text
+        route (ly: deepseek-flash native, deepseek-v4-pro text)."""
+        cfg = {"auxiliary": {"vision": {
+            "provider": "deepseek", "model": "deepseek-v4-flash", "prefer_native_when_capable": True}}}
+        with patch("agent.image_routing._lookup_supports_vision", return_value=True):
+            assert decide_image_input_mode("deepseek", "deepseek-flash", cfg) == "native"
+        with patch("agent.image_routing._lookup_supports_vision", return_value=False):
+            assert decide_image_input_mode("deepseek", "deepseek-v4-pro", cfg) == "text"
+
     def test_auto_unset_aux_backend_native_remains_default(self):
         """No configured aux backend -> native for vision-capable mains
         (the unconfigured-install default is unchanged)."""
