@@ -6,7 +6,11 @@ non-vision models). :func:`decide_image_input_mode` picks once per turn from
 ``agent.image_input_mode`` (``auto`` | ``native`` | ``text``): in ``auto`` an
 explicit ``auxiliary.vision`` backend forces ``text`` even for vision-capable
 main models (``native`` is the absolute override); else ``supports_vision``
-(config override or catalog) decides. ``vision_analyze`` stays a tool regardless.
+(config override or catalog) decides. LOCAL PATCH #local-aux-vision-gate:
+``auxiliary.vision.prefer_native_when_capable: true`` lets capability decide
+instead, so a capable main model keeps native parts and the aux backend only
+serves text mode for a model that cannot see. ``vision_analyze`` stays a tool
+regardless.
 """
 
 from __future__ import annotations
@@ -271,6 +275,18 @@ def _explicit_aux_vision_override(cfg: Optional[dict[str, Any]]) -> bool:
     )
 
 
+def _aux_prefers_native(cfg: Optional[dict[str, Any]]) -> bool:
+    """LOCAL PATCH #local-aux-vision-gate — ``auxiliary.vision.prefer_native_when_capable``.
+
+    Upstream lets a named ``auxiliary.vision`` backend win over native image parts even when the
+    main model can see (deliberate: "config that only takes effect when the main model gets worse
+    is a trap"). Opting in here inverts that for profiles that want capability to decide: a capable
+    main model keeps native parts, and the aux backend still serves text mode for a blind one.
+    """
+    vision = _dict_or_empty(_dict_or_empty(_dict_or_empty(cfg).get("auxiliary")).get("vision"))
+    return _coerce_capability_bool(vision.get("prefer_native_when_capable")) is True
+
+
 def _probe_managed_runtime(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
     """Managed local runtime verdict: the server receiving the image is the authority
     on whether it can see (its /props reports modalities). Cloud catalogs have never
@@ -384,7 +400,9 @@ def decide_image_input_mode(
     mode_cfg = _coerce_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("image_input_mode"))
     if mode_cfg != "auto":
         return mode_cfg
-    if _explicit_aux_vision_override(cfg):  # auto: an explicit auxiliary.vision backend wins
+    # LOCAL PATCH #local-aux-vision-gate: an opted-in profile lets capability decide (see
+    # _aux_prefers_native); every other config keeps upstream's "named aux backend wins".
+    if _explicit_aux_vision_override(cfg) and not _aux_prefers_native(cfg):
         return "text"
     # Keep the three-argument call contract for callers/tests that replace the lookup hook.
     extra = {"requested_provider": requested_provider} if requested_provider else {}
