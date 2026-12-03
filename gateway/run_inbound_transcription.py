@@ -142,10 +142,15 @@ def take_handed_off_clips(event, paths: list[str]) -> dict[str, tuple[str, bool]
 def transcript_note(transcript: str, path: str) -> str:
     """The turn's note for a transcribed clip at *path* (the clip the turn holds, never the gate's).
     A plain quoted line: a "The user sent a voice message..." wrapper read as a meta-instruction and
-    made the LLM comment on voice mode instead. The path follows on its own line, as every failure
-    branch keeps it: ``content`` is the only record of where the audio lives, in
-    ``_build_media_placeholder``'s marker grammar so a consumer parsing media markers finds it."""
-    return f'"{transcript}"\n[User sent audio: {GatewayInboundTranscriptionMixin._agent_audio_path(path)}]'
+    made the LLM comment on voice mode instead.
+
+    LOCAL PATCH #local-voice-note-no-path: upstream appends ``[User sent audio: <path>]`` on a second
+    line. That line lands in the middle of the user's own words whenever a platform supplies its own
+    transcript too (WeChat: local STT note + Tencent text), and nothing in the tree parses it back —
+    only producers and the tests that pin it. The path still reaches the agent through
+    ``_untranscribed_audio_note`` (STT failed) and ``_build_media_placeholder`` (media-only events).
+    """
+    return f'"{transcript}"'
 
 
 class GatewayInboundTranscriptionMixin:
