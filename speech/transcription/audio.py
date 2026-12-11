@@ -113,12 +113,113 @@ def _validate_audio_file(file_path: str, *, enforce_size_limit: bool = True) -> 
     return _error_result(f"Unsupported format: {suffix}. Supported: {', '.join(sorted(SUPPORTED_FORMATS))}")
 
 
+# WeChat's newer inbound voice container (iLink ``encode_type=7``, rolled out per account from
+# 2026-11-26): 13-byte magic, 1 byte sample-rate index (8/12/16/24/48 kHz), 1 byte channel count,
+# 1 reserved byte, then Opus packets each prefixed with a 2-byte little-endian length (0 = dropped
+# packet). The file still arrives named ``.silk``, so pilk rejects it with "Wrong Header !OPUS_RA"
+# and the whole local-STT half of a voice message is lost.
+_WEIXIN_OPUS_RAW_MAGIC = b"#!OPUS_RAW_V1"
+_WEIXIN_OPUS_RAW_RATES = (8000, 12000, 16000, 24000, 48000)
+
+
+def _read_weixin_opus_raw_header(audio_path: Path) -> Optional[tuple[int, int]]:
+    """``(sample_rate, channels)`` when *audio_path* is a WeChat OPUS_RAW_V1 container, else None.
+
+    Never raises: an unreadable file, a short header or a rate/channel byte we do not know is
+    reported as "not this container", so the caller falls through to the pilk SILK path and keeps
+    its own error. Only a fully-formed header commits the file to the Opus decoder.
+    """
+    try:
+        with open(audio_path, "rb") as handle:
+            header = handle.read(len(_WEIXIN_OPUS_RAW_MAGIC) + 3)
+    except OSError:
+        return None
+    if not header.startswith(_WEIXIN_OPUS_RAW_MAGIC) or len(header) < len(_WEIXIN_OPUS_RAW_MAGIC) + 3:
+        return None
+    rate_index = header[len(_WEIXIN_OPUS_RAW_MAGIC)]
+    channels = header[len(_WEIXIN_OPUS_RAW_MAGIC) + 1]
+    if rate_index >= len(_WEIXIN_OPUS_RAW_RATES) or channels not in (1, 2):
+        logger.warning("Unrecognised OPUS_RAW_V1 header in %s (rate index %s, channels %s); "
+                       "leaving it to the SILK decoder", audio_path, rate_index, channels)
+        return None
+    return _WEIXIN_OPUS_RAW_RATES[rate_index], channels
+
+
+def _decode_weixin_opus_raw(audio_path: Path, converted_path: str, *, sample_rate: int, channels: int) -> None:
+    """Decode a WeChat OPUS_RAW_V1 container into a WAV at *converted_path*. Raises on failure."""
+    import wave
+
+    import av
+
+    data = audio_path.read_bytes()
+    offset = len(_WEIXIN_OPUS_RAW_MAGIC) + 3
+    packets: list[bytes] = []
+    while offset + 2 <= len(data):
+        size = int.from_bytes(data[offset:offset + 2], "little")
+        offset += 2
+        if size == 0:  # dropped packet: nothing to decode, the decoder's PLC would only invent audio
+            continue
+        if offset + size > len(data):
+            raise ValueError("truncated OPUS_RAW_V1 packet")
+        packets.append(data[offset:offset + size])
+        offset += size
+    if not packets:
+        raise ValueError("OPUS_RAW_V1 container holds no packets")
+
+    decoder = av.CodecContext.create("libopus", "r")
+    decoder.sample_rate = sample_rate
+    decoder.layout = av.AudioLayout("mono" if channels == 1 else "stereo")
+    decoder.format = av.AudioFormat("s16")
+    decoder.open()
+
+    pcm = bytearray()
+    output_rate = sample_rate
+    for packet in packets:
+        for frame in decoder.decode(av.Packet(packet)):
+            # libopus always emits at its own output rate (48 kHz here); the container's declared
+            # rate is the input rate, so the WAV header must follow the frames, not the header byte.
+            output_rate = frame.sample_rate or output_rate
+            pcm.extend(_opus_frame_bytes(frame, channels))
+    if not pcm:
+        raise RuntimeError("libopus produced no audio for the OPUS_RAW_V1 container")
+
+    with wave.open(converted_path, "wb") as wav:
+        wav.setnchannels(channels)
+        wav.setsampwidth(2)
+        wav.setframerate(output_rate)
+        wav.writeframes(bytes(pcm))
+
+
+def _opus_frame_bytes(frame: Any, channels: int) -> bytes:
+    """Interleaved s16 PCM bytes of one decoded frame, without any plane padding."""
+    try:
+        return frame.to_ndarray().astype("<i2", copy=False).tobytes()
+    except Exception:  # numpy-less environments: read the packed plane and trim to the real length
+        return bytes(frame.planes[0])[: frame.samples * channels * 2]
+
+
 def _prepare_audio_for_transcription(file_path: str) -> tuple[Optional[str], Optional[str], Optional[dict[str, Any]]]:
     """Convert a decoder-safe .silk source to a temporary supported WAV file."""
     from speech.transcription.transcriber import _HAS_PILK, _safe_find_spec
     audio_path = Path(file_path)
     if audio_path.suffix.lower() != ".silk":
         return file_path, None, None
+    opus_raw_header = _read_weixin_opus_raw_header(audio_path)
+    if opus_raw_header is not None:
+        # LOCAL PATCH #local-weixin-opus-raw-voice: WeChat's OPUS_RAW_V1 voice notes are named
+        # .silk but are not SILK, so pilk refuses them ("Wrong Header !OPUS_RA") and the local STT
+        # half of the message is dropped. Decode the framed Opus stream instead; real SILK files
+        # never carry this magic and keep the pilk path below untouched.
+        temp_dir = tempfile.mkdtemp(prefix="hermes-opus-")
+        converted_path = os.path.join(temp_dir, f"{audio_path.stem}.wav")
+        try:
+            _decode_weixin_opus_raw(audio_path, converted_path,
+                                    sample_rate=opus_raw_header[0], channels=opus_raw_header[1])
+            return converted_path, temp_dir, None
+        except Exception as exc:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            logger.error("Failed to decode Weixin OPUS_RAW_V1 voice %s: %s", file_path, exc, exc_info=True)
+            return None, None, _error_result(f"Failed to decode Weixin Opus voice for transcription: {exc}")
     if not _HAS_PILK:
         # pilk is a tiny silk-v3 codec binding — lazy-installed on first .silk voice note.
         _lazy_ensure_quietly("silk")
