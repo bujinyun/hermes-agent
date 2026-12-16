@@ -222,10 +222,9 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
     ],
     "openai-codex": _codex_curated_models(),
     "xai-oauth": _xai_finalize_catalog(list(_XAI_STATIC_FALLBACK)),
-    "zai": [
-        "glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-5.1", "glm-5", "glm-5v-turbo", "glm-5-turbo",
-        "glm-4.7", "glm-4.5", "glm-4.5-flash",
-    ],
+    # LOCAL PATCH #local-glm-52-floor: GLM 5.2+ only (also filtered in models.py::_drop_below_glm_floor
+    # and plugins/model-providers/zai fetch_models).
+    "zai": ["glm-5.3", "glm-5.3-flash", "glm-5.2"],
     "xai": _xai_finalize_catalog(list(_XAI_STATIC_FALLBACK)),
     # Nemotron flagships, then third-party agentic models hosted on build.nvidia.com.
     "nvidia": [

@@ -23,6 +23,13 @@ def _model_supports_thinking(model: str | None) -> bool:
     return bool(match) and (int(match.group(1)), int(match.group(2) or 0)) >= (4, 5)
 
 
+# LOCAL PATCH #local-glm-52-floor: the picker only offers GLM 5.2 and newer; the live catalog
+# still lists glm-5.1 / glm-5 / glm-5v-turbo / glm-4.x (and models.dev adds more of them).
+def _is_below_glm_52(model: str | None) -> bool:
+    match = _GLM_VERSION_RE.match((model or "").strip().lower())
+    return bool(match) and (int(match.group(1)), int(match.group(2) or 0)) < (5, 2)
+
+
 def _has_token(model: str | None, tokens: tuple[str, ...]) -> bool:
     m = (model or "").strip().lower()
     return any(token in m for token in tokens)
@@ -44,6 +51,15 @@ def _glm_5_2_reasoning_effort(reasoning_config: dict | None, *, model: str | Non
 
 class ZaiProfile(ProviderProfile):
     """Z.AI / GLM — extra_body.thinking on/off + GLM-5.2 reasoning_effort."""
+
+    def fetch_models(
+        self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0,
+    ) -> list[str] | None:
+        """LOCAL PATCH #local-glm-52-floor: drop GLM models below 5.2 from the live catalog."""
+        ids = super().fetch_models(api_key=api_key, base_url=base_url, timeout=timeout)
+        if ids is None:
+            return None
+        return [m for m in ids if not _is_below_glm_52(m)]
 
     def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str:
         if env_url or not api_key:

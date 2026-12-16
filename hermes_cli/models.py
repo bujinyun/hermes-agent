@@ -1286,6 +1286,28 @@ def _model_dedup_key(model_id: str) -> str:
         return key
 
 
+# LOCAL PATCH #local-glm-52-floor: the zai picker offers GLM 5.2 and newer only. The live probe
+# is filtered in plugins/model-providers/zai (fetch_models); this filter covers the curated
+# fallback + models.dev merge path (zai is in _MODELS_DEV_PREFERRED) and any other catalog read.
+_GLM_FLOOR_RE = re.compile(r"^glm[-_.]?(\d+)(?:[.\-_](\d+))?", re.IGNORECASE)
+
+
+def _drop_below_glm_floor(provider: str, rows: list[str]) -> list[str]:
+    try:
+        name = normalize_provider(provider)
+    except Exception:
+        name = str(provider or "").strip().lower()
+    if name not in {"zai", "glm", "z-ai", "z.ai", "zhipu"}:
+        return rows
+    kept = []
+    for m in rows:
+        mm = _GLM_FLOOR_RE.match(str(m).strip())
+        if mm and (int(mm.group(1)), int(mm.group(2) or 0)) < (5, 2):
+            continue
+        kept.append(m)
+    return type(rows)(kept)
+
+
 def _merge_with_models_dev(provider: str, curated: list[str]) -> list[str]:
     """models.dev entries first (their order), then curated-only extras, case-insensitively deduped
     while preserving curated casing. Curated unchanged when models.dev is unreachable/empty."""
@@ -1295,7 +1317,12 @@ def _merge_with_models_dev(provider: str, curated: list[str]) -> list[str]:
     except Exception:
         mdev = []
     if not mdev:
-        return list(curated)
+        return _drop_below_glm_floor(provider, list(curated))
+    merged = _merge_with_models_dev_raw(mdev, curated)
+    return _drop_below_glm_floor(provider, merged)
+
+
+def _merge_with_models_dev_raw(mdev: list[str], curated: list[str]) -> list[str]:
     return _merge_unique(_merge_unique([], mdev), curated)
 
 
