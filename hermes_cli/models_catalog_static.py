@@ -180,7 +180,11 @@ class _CuratedCatalog(dict):
 _OPENAI_CHAT_MODELS = [
     "gpt-5.4", "gpt-5.4-mini", "gpt-5-mini", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-4.1", "gpt-4o", "gpt-4o-mini",
 ]
-_MINIMAX_MODELS = ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "DeepSeek-Flash", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"]
+# LOCAL PATCH #local-minimax-m3-floor: only M3 and newer are offered (the M2.x ids below are retired;
+# MiniMax's CN relay still lists them and 404s on chat). DeepSeek-Flash is MiniMax's third-party
+# DeepSeek (V4.1 Flash 1214, 1M ctx, text+image); upstream lists it too since f0172e7fa0. Mirrored by
+# the live-list filter in plugins/model-providers/minimax/__init__.py (same marker).
+_MINIMAX_MODELS = ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "DeepSeek-Flash"]
 # Foreign ids a single-vendor provider relists: offered (pickers, validation) but not OWNED, so they
 # never make the provider a home for that vendor's family (``models_detect.owned_models``).
 _RELISTED_MODELS: dict[str, frozenset[str]] = dict.fromkeys(
@@ -242,7 +246,7 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
         "kimi-k3", "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
     ],
     "minimax": list(_MINIMAX_MODELS),
-    "minimax-oauth": ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "DeepSeek-Flash", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
+    "minimax-oauth": ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "DeepSeek-Flash"],  # local-minimax-m3-floor
     "minimax-cn": list(_MINIMAX_MODELS),
     "anthropic": [
         "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-6", "claude-opus-5-5",

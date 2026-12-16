@@ -5,11 +5,23 @@ opt MiniMax-M3 / M4 / M3.1-Flash into the OpenAI-compatible https://api.minimax.
 which needs MiniMax-specific reasoning controls in extra_body.
 """
 
+import re
 from typing import Any
 from urllib.parse import urlparse
 
 from providers import register_provider
 from providers.base import ProviderProfile
+
+
+# LOCAL PATCH #local-minimax-m3-floor: MiniMax's /v1/models keeps listing below-M3 ids
+# (M2.7 / M2.5 / M2.1 / M2 ... retired); the picker only offers M3 and newer.
+# Mirrors the static table trim in hermes_cli/models_catalog_static.py (same marker).
+_MINIMAX_BELOW_M3_RE = re.compile(r"^minimax[-/]?m(\d+)", re.IGNORECASE)
+
+
+def _is_below_m3(model_id: str) -> bool:
+    m = _MINIMAX_BELOW_M3_RE.match(str(model_id or "").strip())
+    return bool(m) and int(m.group(1)) < 3
 
 
 def _is_minimax_global_openai_base_url(base_url: str | None) -> bool:
@@ -19,6 +31,15 @@ def _is_minimax_global_openai_base_url(base_url: str | None) -> bool:
 
 class MiniMaxProfile(ProviderProfile):
     """MiniMax — M3 OpenAI-compatible reasoning controls."""
+
+    def fetch_models(
+        self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0,
+    ) -> list[str] | None:
+        """LOCAL PATCH #local-minimax-m3-floor: drop below-M3 ids from the live catalog."""
+        ids = super().fetch_models(api_key=api_key, base_url=base_url, timeout=timeout)
+        if ids is None:
+            return None
+        return [m for m in ids if not _is_below_m3(m)]
 
     def build_api_kwargs_extras(
         self, *, reasoning_config: dict | None = None, model: str | None = None,
